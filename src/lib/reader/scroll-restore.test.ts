@@ -142,6 +142,21 @@ describe('Scroll Restore', () => {
 		});
 	});
 
+	describe('cancel', () => {
+		test('disarms guardScroll and stops pending watch rAF from reverting scrollLeft', () => {
+			const sr = createScrollRestore(() => false);
+			sr.restore(element, 1 / 3);
+			expect(element.scrollLeft).toBe(400);
+
+			sr.cancel();
+			element.scrollLeft = 800;
+
+			expect(sr.guardScroll(element)).toBe(false);
+			runRaf();
+			expect(element.scrollLeft).toBe(800);
+		});
+	});
+
 	describe('async safety net', () => {
 		test('re-applies position after paint if layout shifted', async () => {
 			const sr = createScrollRestore(() => false);

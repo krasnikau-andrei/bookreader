@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { createSwipeHandler } from '$lib/reader/swipe';
 	import { createSafetyNet } from '$lib/reader/safety-net';
 	import { createScrollRestore } from '$lib/reader/scroll-restore';
@@ -24,6 +24,7 @@
 		onCenterTap: () => void;
 		onCloseMenus: () => void;
 		onFragmentNavigate?: (fragment: string) => void;
+		onFragmentConsumed?: () => void;
 		/**
 		 * Fired the moment the reader starts jumping to a link target, before
 		 * any state changes — the only point where "where we came from" is
@@ -47,6 +48,7 @@
 		onCenterTap,
 		onCloseMenus,
 		onFragmentNavigate,
+		onFragmentConsumed,
 		onJump
 	}: Props = $props();
 
@@ -113,7 +115,7 @@
 			},
 			shouldSkipSwipe: (event: TouchEvent) => {
 				const target = event.target as HTMLElement;
-				const wrapper = target.closest('.table-scroll-wrapper');
+				const wrapper = target.closest('.table-scroll-wrapper, .math-display');
 				if (!wrapper) return false;
 				return wrapper.scrollWidth > wrapper.clientWidth;
 			}
@@ -136,7 +138,6 @@
 
 	// Restore scroll position when content changes (e.g., on mount or chapter change)
 	$effect(() => {
-		// This effect re-runs when content, currentChapter, or initialProgress changes
 		const _content = content;
 		const _progress = initialProgress;
 		// eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -144,9 +145,13 @@
 
 		if (!scrollContainer || !_content) return;
 
-		// Skip restore if fragment navigation will handle scrolling
-		// (isFragmentNavigation is set synchronously in the fragment effect body)
-		if (isFragmentNavigation) return;
+		// Skip restore if a fragment navigation is pending or active.
+		// Read fragment via untrack so clearing fragment back to null after
+		// landing does not re-trigger scroll restoration.
+		if (untrack(() => fragment) || isFragmentNavigation) {
+			scrollRestore.cancel();
+			return;
+		}
 
 		scrollRestore.restore(scrollContainer, _progress);
 	});
@@ -264,12 +269,16 @@
 
 		const target = event.target as HTMLElement;
 
-		const tableWrapper = target.closest('.table-scroll-wrapper');
-		if (tableWrapper && tableWrapper.scrollWidth > tableWrapper.clientWidth) {
+		const scrollableWrapper = target.closest('.table-scroll-wrapper, .math-display');
+		if (scrollableWrapper && scrollableWrapper.scrollWidth > scrollableWrapper.clientWidth) {
 			return;
 		}
 
-		if (target.tagName === 'IMG') {
+		if (
+			target.tagName === 'IMG' &&
+			!target.classList.contains('math-inline') &&
+			!target.classList.contains('ponetre-inline')
+		) {
 			event.preventDefault();
 			event.stopPropagation();
 			fullscreenSrc = (target as HTMLImageElement).src;
@@ -292,11 +301,13 @@
 						// Recorded before the chapter changes — afterwards the
 						// position we are jumping away from is already gone.
 						onJump?.();
-						onChapterChange(targetChapter);
 						if (fragmentAttr && onFragmentNavigate) {
 							onFragmentNavigate(fragmentAttr);
+							onChapterChange(targetChapter, 0);
+						} else {
+							onChapterChange(targetChapter, 0);
+							onUrlUpdate(targetChapter, 0);
 						}
-						onUrlUpdate(targetChapter, 0);
 					} else if (fragmentAttr && onFragmentNavigate) {
 						onJump?.();
 						onFragmentNavigate(fragmentAttr);
@@ -377,30 +388,71 @@
 
 	$effect(() => {
 		const frag = fragment;
-		if (!frag || !scrollContainer) return;
+		const _content = content;
+		const _chapter = currentChapter;
+		if (!frag || !scrollContainer || !_content) return;
 
+		let cancelled = false;
 		isFragmentNavigation = true;
+		scrollRestore.cancel();
 
 		tick().then(() => {
+			if (cancelled) return;
 			requestAnimationFrame(() => {
-				if (!scrollContainer) return;
-				const el = document.getElementById(frag);
-				if (!el) {
+				if (cancelled) return;
+				requestAnimationFrame(() => {
+					if (cancelled) return;
+					const container = scrollContainer;
+					if (!container) {
+						isFragmentNavigation = false;
+						return;
+					}
+					const el = document.getElementById(frag);
+					if (!el || !container.contains(el)) {
+						isFragmentNavigation = false;
+						onFragmentConsumed?.();
+						return;
+					}
+
+					const containerRect = container.getBoundingClientRect();
+					let elRect = el.getClientRects()[0] ?? el.getBoundingClientRect();
+					if (elRect.width === 0 && elRect.height === 0 && el.nextElementSibling) {
+						const nextRect =
+							el.nextElementSibling.getClientRects()[0] ??
+							el.nextElementSibling.getBoundingClientRect();
+						if (nextRect.width > 0 || nextRect.height > 0) {
+							elRect = nextRect;
+						}
+					}
+
+					const relativeLeft = elRect.left - containerRect.left + container.scrollLeft;
+					const columnWidth = container.clientWidth;
+					const maxScroll = Math.max(0, container.scrollWidth - columnWidth);
+					const targetScroll =
+						columnWidth > 0
+							? Math.min(
+									maxScroll,
+									Math.max(0, Math.floor((relativeLeft + 1) / columnWidth)) * columnWidth
+								)
+							: 0;
+
+					jumpTo(container, targetScroll);
+					const targetPercent = calculateScrollPercent(
+						container.scrollLeft,
+						container.scrollWidth,
+						columnWidth
+					);
+					onUrlUpdate(_chapter, targetPercent);
+					progressSaver.saveNow(_chapter, targetPercent);
 					isFragmentNavigation = false;
-					return;
-				}
-
-				const containerRect = scrollContainer.getBoundingClientRect();
-				const elRect = el.getBoundingClientRect();
-
-				const relativeLeft = elRect.left - containerRect.left + scrollContainer.scrollLeft;
-				const columnWidth = scrollContainer.clientWidth;
-				const targetScroll = Math.floor(relativeLeft / columnWidth) * columnWidth;
-
-				jumpTo(scrollContainer, targetScroll);
-				isFragmentNavigation = false;
+					onFragmentConsumed?.();
+				});
 			});
 		});
+
+		return () => {
+			cancelled = true;
+		};
 	});
 </script>
 
@@ -471,7 +523,7 @@
 		margin-bottom: 0;
 	}
 
-	.content :global(p img) {
+	.content :global(p img:not(.math-inline):not(.ponetre-inline)) {
 		display: block;
 		margin: 0 auto;
 	}
@@ -486,13 +538,47 @@
 		text-align: center;
 	}
 
-	.content :global(img) {
+	.content :global(img:not(.math-inline):not(.ponetre-inline)) {
 		display: block;
 		margin: 0 auto;
 		filter: var(--image-filter);
 		max-width: 100% !important;
 		height: auto !important;
 		-webkit-user-drag: none;
+	}
+
+	.content :global(img.math-inline),
+	.content :global(img.ponetre-inline) {
+		display: inline;
+		margin: 0;
+		width: auto;
+		max-width: 100% !important;
+		filter: invert(1) sepia(0.18) brightness(0.84);
+		-webkit-user-drag: none;
+	}
+
+	.content :global(img.math-display-img) {
+		filter: invert(1) sepia(0.18) brightness(0.84);
+	}
+
+	.content :global(.math-display) {
+		text-indent: 0;
+		text-align: center !important;
+		margin: 0.7em 0;
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		break-inside: avoid;
+	}
+
+	.content :global(.math-display.tagged) {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5em;
+	}
+
+	.content :global(math) {
+		text-indent: 0;
 	}
 
 	.content :global(svg) {
@@ -508,6 +594,11 @@
 	}
 
 	.content :global(.subchapter-start) {
+		break-before: column;
+	}
+
+	.content :global([role='doc-footnote']),
+	.content :global(.footnote) {
 		break-before: column;
 	}
 

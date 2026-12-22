@@ -115,5 +115,12 @@ export function createScrollRestore(
 		return true;
 	}
 
-	return { restore, skipNextRestore, guardScroll };
+	function cancel() {
+		cancelAnimationFrame(rafId ?? 0);
+		rafId = null;
+		armed = false;
+		shouldRestore = true;
+	}
+
+	return { restore, skipNextRestore, guardScroll, cancel };
 }

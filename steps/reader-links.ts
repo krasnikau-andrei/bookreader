@@ -5,6 +5,8 @@ import { fixturesDir } from './shared.ts';
 
 export const { Given, When, Then } = createBdd();
 
+let clickedFragment: string | null = null;
+
 When('I upload {string} via file chooser and open it', async ({ page }, filename: string) => {
 	const fileChooserPromise = page.waitForEvent('filechooser');
 	await page.locator('[data-testid="upload-button"]').click();
@@ -205,6 +207,7 @@ When('I click an internal link with a fragment to another chapter', async ({ pag
 
 	expect(linkInfo).not.toBeNull();
 	if (!linkInfo) return;
+	clickedFragment = linkInfo.fragment;
 
 	await page.evaluate(
 		({ targetCh, targetFragment }) => {
@@ -226,16 +229,43 @@ When('I click an internal link with a fragment to another chapter', async ({ pag
 });
 
 Then('the fragment element should exist in the new chapter', async ({ page }) => {
-	const exists = await page.evaluate(() => {
-		const url = window.location.href;
-		const match = url.match(/chapter=(\d+)/);
-		return match ? true : false;
-	});
-	expect(exists).toBe(true);
+	expect(clickedFragment).toBeTruthy();
+	await expect
+		.poll(async () =>
+			page.evaluate((frag) => {
+				const container = document.querySelector('[data-testid="reader-content"]');
+				const el = frag ? document.getElementById(frag) : null;
+				return Boolean(container && el && container.contains(el));
+			}, clickedFragment)
+		)
+		.toBe(true);
 });
 
 Then('the fragment element should be visible in the viewport', async ({ page }) => {
-	const url = page.url();
-	const match = url.match(/chapter=(\d+)/);
-	expect(match).toBeTruthy();
+	expect(clickedFragment).toBeTruthy();
+	// Wait long enough for any scroll-restore rAF guard to misfire if broken
+	await page.waitForTimeout(250);
+	const position = await page.evaluate((frag) => {
+		const container = document.querySelector('[data-testid="reader-content"]');
+		const el = frag ? document.getElementById(frag) : null;
+		if (!container || !el || !container.contains(el)) return null;
+		const cRect = container.getBoundingClientRect();
+		let eRect = el.getClientRects()[0] ?? el.getBoundingClientRect();
+		if (eRect.width === 0 && eRect.height === 0 && el.nextElementSibling) {
+			const nextRect =
+				el.nextElementSibling.getClientRects()[0] ?? el.nextElementSibling.getBoundingClientRect();
+			if (nextRect.width > 0 || nextRect.height > 0) {
+				eRect = nextRect;
+			}
+		}
+		return {
+			left: eRect.left,
+			right: eRect.right,
+			containerLeft: cRect.left,
+			containerRight: cRect.right
+		};
+	}, clickedFragment);
+	expect(position).not.toBeNull();
+	expect(position!.left).toBeGreaterThanOrEqual(position!.containerLeft - 5);
+	expect(position!.left).toBeLessThanOrEqual(position!.containerRight + 5);
 });
