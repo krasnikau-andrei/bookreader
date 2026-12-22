@@ -15,7 +15,7 @@ sw.addEventListener('install', (event) => {
 		const cache = await caches.open(CACHE_NAME);
 		await cache.addAll(ASSETS);
 	}
-	event.waitUntil(addFilesToCache());
+	event.waitUntil(addFilesToCache().then(() => sw.skipWaiting()));
 });
 
 sw.addEventListener('activate', (event) => {
@@ -23,6 +23,7 @@ sw.addEventListener('activate', (event) => {
 		for (const key of await caches.keys()) {
 			if (key !== CACHE_NAME) await caches.delete(key);
 		}
+		await sw.clients.claim();
 	}
 	event.waitUntil(deleteOldCaches());
 });
