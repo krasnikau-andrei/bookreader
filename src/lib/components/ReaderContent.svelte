@@ -581,6 +581,13 @@
 		text-indent: 0;
 	}
 
+	/* Inline formulas as atomic inline boxes: WebKit on iOS can misplace or
+	   overlap inline MathML fragments at the start of a justified line. */
+	.content :global(math:not([display='block'])) {
+		display: inline-block;
+		vertical-align: baseline;
+	}
+
 	.content :global(svg) {
 		display: block;
 		margin: 0 auto;
