@@ -57,6 +57,7 @@
 		const target = history.back();
 		if (!target) return;
 
+		pendingFragment = null;
 		// Land on the reading position, not on the chapter start
 		handleChapterChange(target.chapter, target.progress);
 		updateUrl(target.chapter, target.progress);
@@ -207,6 +208,7 @@
 	function handleChapterSelect(chapterIndex: number) {
 		// Jumping from the table of contents is a history entry
 		pushCurrentPosition();
+		pendingFragment = null;
 		urlScrollPercent = undefined;
 		currentChapter = chapterIndex;
 		// Reset saved progress when switching chapters via TOC
@@ -220,6 +222,10 @@
 
 	function handleFragmentNavigate(fragmentId: string) {
 		pendingFragment = fragmentId;
+	}
+
+	function handleFragmentConsumed() {
+		pendingFragment = null;
 	}
 
 	async function handleUploadBook() {
@@ -252,6 +258,7 @@
 					onCenterTap={handleCenterTap}
 					onCloseMenus={handleCloseMenus}
 					onFragmentNavigate={handleFragmentNavigate}
+					onFragmentConsumed={handleFragmentConsumed}
 					onJump={pushCurrentPosition}
 				/>
 			</div>
